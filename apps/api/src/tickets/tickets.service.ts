@@ -12,6 +12,7 @@ import { Prisma, prisma } from "@borafest/database";
 import { isValidCpf } from "@borafest/auth";
 import { TICKET_GATE_MESSAGE } from "../common/ticket-gate";
 import { origemGratis } from "../common/origem-gratis";
+import { acharContaPorEmail } from "../common/conta-por-email";
 import { abrirChavePrivada, conferirChaveMestra, generateTicketCode, signTicketToken } from "@borafest/tickets";
 import { randomBytes } from "crypto";
 import QRCode from "qrcode";
@@ -261,9 +262,8 @@ export class TicketsService implements OnModuleInit {
         );
       }
     } else {
-      toUser = await prisma.user.findUnique({
-        where: { email: input.toEmail!.toLowerCase().trim() },
-      });
+      // sem diferenciar caixa (contas gêmeas, 2026-12-01)
+      toUser = await acharContaPorEmail(input.toEmail!);
       if (!toUser) {
         throw new NotFoundException(
           "A pessoa precisa criar a conta BoraFest primeiro (com este e-mail)",

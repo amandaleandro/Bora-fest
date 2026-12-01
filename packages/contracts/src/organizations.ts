@@ -12,8 +12,18 @@ export const createOrganizationSchema = z.object({
 });
 export type CreateOrganizationInput = z.infer<typeof createOrganizationSchema>;
 
+/**
+ * E-mail de convite sempre minúsculo (contas gêmeas, 2026-12-01): "Fulana@" e
+ * "fulana@" são a mesma caixa, e o unique do banco diferencia caixa.
+ */
+const emailDeConvite = z
+  .string()
+  .trim()
+  .email()
+  .transform((e) => e.toLowerCase());
+
 export const inviteMemberSchema = z.object({
-  email: z.string().email(),
+  email: emailDeConvite,
   roleKey: z.enum(["owner", "admin", "operator", "finance", "seller"]),
   partnerId: z.string().uuid().optional(),
 });
@@ -69,7 +79,7 @@ export type UpdateOrganizationPublicProfileInput = z.infer<typeof updateOrganiza
  */
 export const invitePromoterSchema = z
   .object({
-    email: z.string().email(),
+    email: emailDeConvite,
     /** escopo: ausente = todos os eventos da casa; presente = SÓ este evento */
     eventId: z.string().uuid().optional(),
     commissionType: z.enum(["NONE", "PERCENT", "FIXED"]).default("NONE"),
@@ -129,6 +139,6 @@ export type UpdatePromoterLinkInput = z.infer<typeof updatePromoterLinkSchema>;
 
 /** Convite de vendedor (nível 3): o promoter convida uma pessoa por e-mail. Vendedor nunca recebe dinheiro pela plataforma. */
 export const inviteSellerSchema = z.object({
-  email: z.string().email(),
+  email: emailDeConvite,
 });
 export type InviteSellerInput = z.infer<typeof inviteSellerSchema>;

@@ -2,6 +2,7 @@ import { createSessionToken, roleHasPermission } from "@borafest/auth";
 import { addBusinessDays } from "@borafest/payments";
 import { executarReembolso } from "../common/refund-order";
 import { rotuloDoEmailGratis } from "../common/origem-gratis";
+import { acharContaPorEmail } from "../common/conta-por-email";
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import {
   confirmSaleInventory,
@@ -365,7 +366,9 @@ export class OrdersService {
     let accountCreatedByOrder = false;
     if (!effectiveUserId && input.contactEmail) {
       const email = input.contactEmail.trim().toLowerCase();
-      const existing = await prisma.user.findUnique({ where: { email } });
+      // sem diferenciar caixa (contas gêmeas, 2026-12-01): conta antiga com
+      // maiúscula é a MESMA pessoa — criar outra aqui gerava a conta gêmea
+      const existing = await acharContaPorEmail(email);
       if (existing) {
         // INCIDENTE 2026-08-10: anexar o pedido à conta de um e-mail informado
         // sem prova de posse dava acesso a pedidos alheios (e abria a correção
@@ -399,7 +402,7 @@ export class OrdersService {
           created = await criarConta(true);
         } catch (erro) {
           if (!(erro instanceof Prisma.PrismaClientKnownRequestError && erro.code === "P2002")) throw erro;
-          const jaTemConta = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+          const jaTemConta = await acharContaPorEmail(email);
           created = jaTemConta ? null : await criarConta(false);
         }
         if (created) {
@@ -706,7 +709,8 @@ export class OrdersService {
     nome: string | undefined,
   ): Promise<string | undefined> {
     if (!email) return undefined;
-    const existente = await db.user.findUnique({ where: { email } });
+    // sem diferenciar caixa (contas gêmeas, 2026-12-01)
+    const existente = await acharContaPorEmail(email, db);
     if (existente) return undefined; // reivindicação via OTP, nunca anexo direto
     // SEM CPF (achado 2026-09-01, "grilagem"): o CPF digitado pelo promoter é
     // de terceiro e sem checagem — gravá-lo na conta permitiria interceptar
@@ -1263,21 +1267,27 @@ export class OrdersService {
         "Não é possível alterar o e-mail deste pedido — fale com o suporte",
       );
     }
-    const ocupado = await prisma.user.findUnique({ where: { email } });
+    // sem diferenciar caixa: "Fulana@" já ocupado barra "fulana@" (contas gêmeas)
+    const ocupado = await acharContaPorEmail(email);
     if (ocupado) {
       throw new BadRequestException(
         "Este e-mail já tem conta BoraFest — entre com o código enviado a ele",
       );
     }
 
-    await prisma.$transaction([
-      prisma.user.update({ where: { id: order.user.id }, data: { email } }),
+    // sessionVersion sobe junto (2026-12-01): o link mágico que já tinha ido
+    // para o e-mail ANTIGO amarra o sv antigo e morre aqui. Sem isso, quem
+    // digitou o e-mail de outra pessoa na correção clicava no link que chegou
+    // na própria caixa e a conta ficava "verificada" com um e-mail que não é
+    // dela. E e-mail verificado agora também herda o vínculo da conta gêmea.
+    const [contaCorrigida] = await prisma.$transaction([
+      prisma.user.update({ where: { id: order.user.id }, data: { email, sessionVersion: { increment: 1 } } }),
       prisma.order.update({ where: { id: order.id }, data: { contactEmail: email } }),
     ]);
 
     // reenvia o aviso com link mágico para o e-mail corrigido
     const claimToken = await createSessionToken(
-      { sub: order.user.id, purpose: "email-verify", sv: order.user.sessionVersion, orderToken: order.publicToken },
+      { sub: order.user.id, purpose: "email-verify", sv: contaCorrigida.sessionVersion, orderToken: order.publicToken },
       "7d",
     );
     const base = process.env.WEB_BASE_URL ?? "https://borafest.com.br";

@@ -140,3 +140,42 @@ test("corrigir e-mail digitado errado: sessão pagante troca e o aviso reenvia",
     await prisma.user.deleteMany({ where: { email: { in: [errado, certo] } } });
   }
 });
+
+test("corrigir e-mail: link mágico antigo morre e e-mail de outra conta (com outra caixa) é recusado", async () => {
+  const f = await createFixtureEvent({ lotCapacity: 5, priceCents: 5000, feeCents: 0 });
+  const s = Math.random().toString(36).slice(2, 8);
+  const errado = `errado-${s}@borafest.dev`;
+  const alheio = `alheio-${s}@borafest.dev`;
+  const certo = `certo-${s}@borafest.dev`;
+  const identity = new IdentityService();
+  try {
+    // dona de outra conta, gravada com maiúscula (conta antiga)
+    await prisma.user.create({ data: { email: `Alheio-${s}@borafest.dev` } });
+    const order = await comprar(f.event.id, f.lot.id, errado, cpfValidoAleatorio());
+    const pedido = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { user: true } });
+    const linkAntigo = await createSessionToken(
+      { sub: pedido.user!.id, purpose: "email-verify", sv: pedido.user!.sessionVersion, orderToken: pedido.publicToken },
+      "7d",
+    );
+
+    const orders = new OrdersService(new CouponsService(new OrgAccessService()), new OrgAccessService());
+    await assert.rejects(() => orders.correctEmail(pedido.publicToken, alheio), /já tem conta/);
+
+    await orders.correctEmail(pedido.publicToken, certo);
+    await assert.rejects(() => identity.verifyMagicLink(linkAntigo), /expirado/);
+    const conta = await prisma.user.findUniqueOrThrow({ where: { id: pedido.user!.id } });
+    assert.equal(conta.emailVerifiedAt, null, "o link do e-mail antigo não comprova o e-mail novo");
+
+    const linkNovo = await createSessionToken(
+      { sub: conta.id, purpose: "email-verify", sv: conta.sessionVersion, orderToken: pedido.publicToken },
+      "7d",
+    );
+    const sessao = await identity.verifyMagicLink(linkNovo);
+    assert.equal(sessao.user.id, conta.id);
+  } finally {
+    await cleanupFixtureEvent(f.organization.id);
+    await prisma.user.deleteMany({
+      where: { email: { in: [errado, certo, `Alheio-${s}@borafest.dev`] } },
+    });
+  }
+});

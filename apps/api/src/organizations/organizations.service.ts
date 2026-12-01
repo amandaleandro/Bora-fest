@@ -1,6 +1,7 @@
 import type { UpdateOrganizationInput } from "@borafest/contracts";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { prisma, Prisma, type PromoterLink } from "@borafest/database";
+import { acharOuCriarContaPorEmail, herdarVinculosDasGemeas, normalizarEmail } from "../common/conta-por-email";
 import { PERMISSIONS } from "@borafest/auth";
 import type {
   CreateOrganizationInput,
@@ -124,10 +125,51 @@ export class OrganizationsService {
     // Só vale para quem JÁ é membro ATIVO: devolver a organização de outra
     // pessoa a quem chutou um CPF seria entregar acesso de graça. Nesse caso a
     // mensagem de conflito continua valendo, e continua sem dizer de quem é.
-    const jaMinha = await prisma.organization.findFirst({
-      where: { document, members: { some: { userId, status: "ACTIVE" } } },
-      include: { members: true },
-    });
+    const daDona = () =>
+      prisma.organization.findFirst({
+        where: { document, members: { some: { userId, status: "ACTIVE" } } },
+        include: { members: true },
+      });
+    let jaMinha = await daDona();
+
+    // A PRODUTORA ESTÁ NA CONTA GÊMEA? (bug da Marcela, 2026-12-01)
+    //
+    // O mesmo e-mail com outra caixa ("Marcela@" e "marcela@") podia ter duas
+    // contas. A produtora ficava numa e o login caía na outra. Se este
+    // documento é de uma produtora onde a GÊMEA é membro ativo, a conta logada
+    // herda o vínculo, desde que tenha o e-mail comprovado. Quem controla a
+    // caixa já tomaria a gêmea pelo "esqueci a senha"; regra completa em
+    // conta-por-email.ts.
+    if (!jaMinha) {
+      const eu = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { email: true, emailVerifiedAt: true },
+      });
+      const daGemea = eu?.email
+        ? await prisma.organization.findFirst({
+            where: {
+              document,
+              members: {
+                some: {
+                  status: "ACTIVE",
+                  userId: { not: userId },
+                  user: { email: { equals: normalizarEmail(eu.email), mode: "insensitive" } },
+                },
+              },
+            },
+            select: { id: true },
+          })
+        : null;
+      if (daGemea) {
+        if (!eu?.emailVerifiedAt) {
+          throw new ConflictException(
+            "Este CPF/CNPJ já tem uma produtora em outra conta com o seu e-mail. Para juntar as duas: saia, clique em “Esqueci minha senha”, use o link que chegar no seu e-mail e entre de novo.",
+          );
+        }
+        await herdarVinculosDasGemeas(userId);
+        jaMinha = await daDona();
+      }
+    }
     // `reused` discrimina sem mudar o shape: quem lê `.id` continua lendo, e a
     // tela pode dizer a verdade ("você já tem a organização X") em vez de fechar
     // o formulário como se tivesse criado — ou, pior, gravar conta bancária
@@ -271,11 +313,9 @@ export class OrganizationsService {
       }
     }
 
-    const invitedUser = await prisma.user.upsert({
-      where: { email: input.email },
-      update: {},
-      create: { email: input.email },
-    });
+    // sem diferenciar caixa: convidar "Fulana@" não pode criar uma gêmea da
+    // conta "fulana@" que já existe (contas gêmeas, 2026-12-01)
+    const { conta: invitedUser } = await acharOuCriarContaPorEmail(input.email);
 
     // partnerId só vale para vendedor E precisa ser DESTA organização
     // (auditoria 2026-08-29): antes era validado só no if, mas gravado sempre no
@@ -491,11 +531,8 @@ export class OrganizationsService {
 
   /** Garante uma conta simples (e-mail) para o convidado — a barreira de entrada. */
   private async upsertBasicUser(email: string) {
-    return prisma.user.upsert({
-      where: { email: email.trim().toLowerCase() },
-      update: {},
-      create: { email: email.trim().toLowerCase() },
-    });
+    // sem diferenciar caixa (contas gêmeas, 2026-12-01)
+    return (await acharOuCriarContaPorEmail(email)).conta;
   }
 
   private commissionSummary(link: {

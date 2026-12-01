@@ -15,6 +15,7 @@ import {
   PASSWORD_RESET_TTL_MINUTES,
 } from "@borafest/auth";
 import { withContext } from "@borafest/observability";
+import { acharContaPorEmail, contasDoEmail, herdarVinculosDasGemeas } from "../common/conta-por-email";
 import type {
   PasswordLoginInput,
   RecoverPasswordInput,
@@ -124,12 +125,10 @@ export class IdentityService {
       throw new UnauthorizedException("Código inválido ou expirado");
     }
 
-    const user = await prisma.user.upsert({
-      where: { email: input.destination },
-      // código digitado = posse do e-mail comprovada — abre o 1º ingresso
-      update: { emailVerifiedAt: new Date() },
-      create: { email: input.destination, emailVerifiedAt: new Date() },
-    });
+    // código digitado = posse do e-mail comprovada — abre o 1º ingresso.
+    // Busca SEM diferenciar caixa (contas gêmeas, 2026-12-01): o upsert pela
+    // grafia exata criava uma 2ª conta para quem tinha a antiga com maiúscula.
+    const user = await this.contaDoCanalVerificada(input.destination);
 
     await prisma.otpChallenge.update({
       where: { id: challenge.id },
@@ -139,7 +138,7 @@ export class IdentityService {
     // OTP verificado = posse do e-mail comprovada: reivindica os pedidos feitos
     // como convidado com este e-mail, para os ingressos aparecerem na carteira.
     await prisma.order.updateMany({
-      where: { userId: null, contactEmail: input.destination },
+      where: { userId: null, contactEmail: { equals: input.destination, mode: "insensitive" } },
       data: { userId: user.id },
     });
 
@@ -183,7 +182,7 @@ export class IdentityService {
     // mesmo efeito do OTP: reivindica pedidos de convidado antigos deste e-mail
     if (user.email) {
       await prisma.order.updateMany({
-        where: { userId: null, contactEmail: user.email },
+        where: { userId: null, contactEmail: { equals: user.email, mode: "insensitive" } },
         data: { userId: user.id },
       });
     }
@@ -199,9 +198,7 @@ export class IdentityService {
   // --- auth por senha (painel do produtor) ---------------------------------
 
   async registerWithPassword(input: RegisterInput, origem: OrigemDoAceite = {}) {
-    const existing = await prisma.user.findFirst({
-      where: { email: { equals: input.email, mode: "insensitive" } },
-    });
+    const existing = await acharContaPorEmail(input.email);
     // TAKEOVER DE CONTA (auditoria de seguranca 2026-08-29): o codigo antigo so
     // barrava quem JA tinha senha. Toda conta SEM senha — e todo comprador do
     // checkout tem uma, criada pelo e-mail — caia no ramo de update: quem
@@ -265,28 +262,41 @@ export class IdentityService {
     // busca insensível a caixa (auditoria 2026-08-30): o schema já normaliza o
     // input, mas contas antigas podem ter sido gravadas com maiúscula — sem CI,
     // o login delas quebraria.
-    const user = await prisma.user.findFirst({
-      where: { email: { equals: input.email, mode: "insensitive" } },
-    });
+    //
+    // CONTAS GÊMEAS (2026-12-01): o mesmo e-mail pode ter duas contas antigas,
+    // uma com maiúscula. O findFirst escolhia uma delas por sorte e a senha
+    // certa da outra dava "senha inválida". Agora a senha é conferida contra
+    // cada gêmea com senha, em ordem estável, e vale a primeira que bater.
+    const comSenha = (await contasDoEmail(input.email)).filter((c) => c.passwordHash);
     // Timing constante (auditoria 2026-08-29): antes, e-mail inexistente pulava
     // o scrypt e respondia mais rápido — dava pra enumerar contas pelo tempo.
     // Agora sempre gastamos o mesmo custo, comparando contra um hash-isca quando
     // a conta não existe ou não tem senha.
-    const hashParaConferir = user?.passwordHash ?? IDENTITY_DUMMY_HASH;
-    const senhaConfere = verifyPassword(input.password, hashParaConferir);
-    if (!user?.passwordHash || !senhaConfere) {
+    let user: (typeof comSenha)[number] | null = null;
+    if (comSenha.length === 0) {
+      verifyPassword(input.password, IDENTITY_DUMMY_HASH);
+    } else {
+      for (const conta of comSenha) {
+        if (verifyPassword(input.password, conta.passwordHash!)) {
+          user = conta;
+          break;
+        }
+      }
+    }
+    if (!user) {
       throw new UnauthorizedException("E-mail ou senha inválidos");
     }
     await this.activateInvitedMemberships(user.id);
+    await this.herdarDasGemeas(user.id);
     const token = await createSessionToken({ sub: user.id, sv: user.sessionVersion });
     return { token, user: { id: user.id, name: user.name, email: user.email } };
   }
 
   /** Sempre responde {sent:true} — sem enumeração de contas. */
   async recoverPassword(input: RecoverPasswordInput) {
-    const user = await prisma.user.findFirst({
-      where: { email: { equals: input.email, mode: "insensitive" } },
-    });
+    // ordem estável entre gêmeas (minúscula exata primeiro): o link sempre
+    // vai para a mesma conta, e não para uma escolhida por sorte
+    const user = await acharContaPorEmail(input.email);
     if (user) {
       const { token, tokenHash } = generateResetToken();
       const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MINUTES * 60 * 1000);
@@ -346,8 +356,43 @@ export class IdentityService {
       }),
     ]);
 
+    // o reset acabou de comprovar o e-mail: se a pessoa tem uma conta gêmea com
+    // a produtora, esta conta passa a enxergá-la já neste login
+    await this.herdarDasGemeas(user.id);
     const token = await createSessionToken({ sub: user.id, sv: user.sessionVersion });
     return { token, user: { id: user.id, name: user.name, email: user.email } };
   }
 
+  /**
+   * Conta do destino do código, já marcada como verificada. E-mail: busca sem
+   * diferenciar caixa e só cria se não houver nenhuma. Celular: como antes.
+   */
+  private async contaDoCanalVerificada(destino: string) {
+    const agora = new Date();
+    if (destino.includes("@")) {
+      const existente = await acharContaPorEmail(destino);
+      if (existente) {
+        return prisma.user.update({ where: { id: existente.id }, data: { emailVerifiedAt: agora } });
+      }
+    }
+    return prisma.user.upsert({
+      where: { email: destino },
+      update: { emailVerifiedAt: agora },
+      create: { email: destino, emailVerifiedAt: agora },
+    });
+  }
+
+  /**
+   * Herda os vínculos de produtora da conta gêmea (ver conta-por-email.ts).
+   * Falhar aqui não pode impedir o login. Mas também não pode sumir calado:
+   * vai para o log, com a conta, para dar para investigar.
+   */
+  private async herdarDasGemeas(userId: string) {
+    try {
+      const herdadas = await herdarVinculosDasGemeas(userId);
+      if (herdadas.length > 0) log.info({ userId, organizationIds: herdadas }, "vinculos herdados da conta gemea");
+    } catch (erro) {
+      log.error({ userId, err: erro }, "falha ao herdar vinculos da conta gemea");
+    }
+  }
 }
