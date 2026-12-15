@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -20,6 +21,7 @@ after(async () => {
   await closeRedisConnection();
 });
 
+const TEST_PASSWORD = `Aa1!${randomBytes(16).toString('hex')}`;
 const rand = () => Math.random().toString(36).slice(2, 10);
 const identity = new IdentityService();
 
@@ -34,7 +36,7 @@ test("cadastro grava o aceite de termos e privacidade, com versão, IP e navegad
   const email = `produtor-${rand()}@borafest.dev`;
   try {
     const r = await identity.registerWithPassword(
-      { name: "Produtora Teste", email, password: "senha-forte-123", acceptTerms: true },
+      { name: "Produtora Teste", email, password: TEST_PASSWORD, acceptTerms: true },
       { ip: "203.0.113.7", userAgent: "Mozilla/5.0 (teste de cadastro)" },
     );
     const conta = await prisma.user.findUniqueOrThrow({ where: { id: r.user.id } });
@@ -67,7 +69,7 @@ test("pela rota: IP e navegador saem da requisição, limpos como no checkout", 
     const controller = new IdentityController(identity);
     const navegadorEnorme = `  ${"x".repeat(600)}  `;
     const r = await controller.register(
-      { name: "Produtora Rota", email, password: "senha-forte-123", acceptTerms: true },
+      { name: "Produtora Rota", email, password: TEST_PASSWORD, acceptTerms: true },
       " 198.51.100.20 ",
       navegadorEnorme,
     );
@@ -82,7 +84,7 @@ test("pela rota: IP e navegador saem da requisição, limpos como no checkout", 
     const email2 = `produtor-sem-origem-${rand()}@borafest.dev`;
     try {
       const r2 = await controller.register(
-        { name: "Produtora Sem Origem", email: email2, password: "senha-forte-123", acceptTerms: true },
+        { name: "Produtora Sem Origem", email: email2, password: TEST_PASSWORD, acceptTerms: true },
         undefined,
         "   ",
       );
@@ -100,7 +102,7 @@ test("pela rota: IP e navegador saem da requisição, limpos como no checkout", 
 test("clique duplo no 'Criar conta': uma conta, um par de aceites, e o 2º recebe 'conta já existe'", async () => {
   const email = `produtor-duplo-${rand()}@borafest.dev`;
   try {
-    const corpo = { name: "Produtora Dupla", email, password: "senha-forte-123", acceptTerms: true as const };
+    const corpo = { name: "Produtora Dupla", email, password: TEST_PASSWORD, acceptTerms: true as const };
     const resultados = await Promise.allSettled([
       identity.registerWithPassword(corpo, { ip: "203.0.113.9" }),
       identity.registerWithPassword(corpo, { ip: "203.0.113.9" }),
