@@ -27,12 +27,12 @@ jobs:
           git archive HEAD | tar -x -C "$scan"
           docker pull "$image"
           rc=0
-          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges -v "$scan:/scan:ro" "$image" dir /scan --redact=100 --no-banner --exit-code 42 >/dev/null 2>&1 || rc=$?
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$scan:/scan:ro" -w /scan "$image" dir /scan --redact=100 --no-banner --exit-code 42 >/dev/null 2>&1 || rc=$?
           if [ "$rc" -eq 42 ]; then
             echo "::error::Potential secret detected. Run Gitleaks locally with redaction to investigate."
             exit 1
           elif [ "$rc" -ne 0 ]; then
-            echo "::error::Secret scanner failed; investigate runner and scanner configuration."
+            echo "::error::Secret scanner failed (exit $rc); investigate runner and scanner configuration."
             exit 1
           fi
           echo "Tracked snapshot passed secret scanning."
