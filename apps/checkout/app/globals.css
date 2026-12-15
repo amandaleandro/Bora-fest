@@ -2,6 +2,9 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Deterministic build: use a local system font stack, no network font fetch. */
+:root { --font-jakarta: system-ui; }
+
 body {
   background-color: #f6f5fb;
   color: #16121f;

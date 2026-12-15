@@ -66,8 +66,8 @@ export async function createFixtureEvent(options: {
 }
 
 export async function cleanupFixtureEvent(organizationId: string) {
-  const event = await prisma.event.findFirst({ where: { organizationId } });
-  if (event) {
+  const events = await prisma.event.findMany({ where: { organizationId } });
+  for (const event of events) {
     await prisma.checkin.deleteMany({ where: { eventId: event.id } });
     await prisma.checkinSyncBatch.deleteMany({
       where: { device: { eventId: event.id } },
