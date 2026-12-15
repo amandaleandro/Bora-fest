@@ -56,6 +56,15 @@ test("receber ingressos no WhatsApp: 409 sem pagamento, telefone inválido rejei
       (error: any) => error.status === 404,
     );
 
+    // A identidade vinculada deve verificar o e-mail antes de qualquer QR/envio.
+    const linkedOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    assert.ok(linkedOrder.userId, "checkout deve vincular um usuário");
+    await assert.rejects(
+      notifications.sendTicketsToWhatsApp(order.publicToken, { phone: "11912345678" }),
+      (error: any) => error.status === 403,
+    );
+    await prisma.user.update({ where: { id: linkedOrder.userId }, data: { emailVerifiedAt: new Date() } });
+
     // pedido ainda não pago (sem ingressos) → 409
     await assert.rejects(
       notifications.sendTicketsToWhatsApp(order.publicToken, { phone: "11912345678" }),
