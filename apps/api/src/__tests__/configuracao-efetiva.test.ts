@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { emReais } from "../common/minimo-cobranca";
@@ -8,14 +9,14 @@ import { emReais } from "../common/minimo-cobranca";
 // ambiente é montado ANTES de importar o serviço (import dinâmico abaixo).
 
 const SEGREDOS: Record<string, string> = {
-  SESSION_JWT_SECRET: "valor-secreto-da-sessao-123",
-  ASAAS_API_KEY: "valor-secreto-do-asaas-456",
-  ASAAS_WEBHOOK_TOKEN: "valor-secreto-do-token-asaas",
-  RESEND_API_KEY: "re_valor_secreto_789",
-  RESEND_WEBHOOK_SECRET: "whsec_valorSecretoDoWebhook",
-  TOTP_ENCRYPTION_KEY: "chave-mestra-do-totp-com-mais-de-32-caracteres",
-  TICKET_KEY_ENCRYPTION_KEY: "Y2hhdmUtbWVzdHJhLWRvcy1xci1jb20tMzItYnl0ZXM=",
-  METRICS_TOKEN: "valor-secreto-das-metricas",
+  SESSION_JWT_SECRET: randomBytes(32).toString("hex"),
+  ASAAS_API_KEY: randomBytes(32).toString("hex"),
+  ASAAS_WEBHOOK_TOKEN: randomBytes(32).toString("hex"),
+  RESEND_API_KEY: randomBytes(32).toString("hex"),
+  RESEND_WEBHOOK_SECRET: randomBytes(32).toString("hex"),
+  TOTP_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+  TICKET_KEY_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+  METRICS_TOKEN: randomBytes(32).toString("hex"),
 };
 
 Object.assign(process.env, SEGREDOS, {
